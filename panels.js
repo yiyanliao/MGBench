@@ -106,7 +106,7 @@ const passes = (v,k) => {
       }
     }
     plot.append(grid,active);
-    if(rows.some(r=>r.overlap)) $('plot-note').textContent+=' · ⚠ possible training overlap';
+    if(rows.some(r=>r.overlap)) $('plot-note').append(' · ⚠ possible training overlap');
   }
   function sampling(filters){
     const {entries,rows}=collect(filters,'top1'), best=collect(filters,'best25').entries;
@@ -177,14 +177,37 @@ const passes = (v,k) => {
     const files=$('figure-files'), list=$('figure-list');
     if(!Object.hasOwn(catalog.figures,figure))figure=Object.keys(catalog.figures)[0];
     list.replaceChildren();
-    for(const [id,title] of Object.entries(catalog.figures)){
-      const el=a(title,'#explore/figures/'+id);
+    for(const [id,[label]] of Object.entries(catalog.figures)){
+      const el=a(label,'#explore/figures/'+id);
       if(id===figure)el.setAttribute('aria-current','true');
       list.append(el);
     }
     const path='./dataset/'+figure+'.';
     files.replaceChildren(...['pdf','svg','csv'].map(ext=>a(ext.toUpperCase()+' ↓',path+ext,figure+'.'+ext)));
-    $('figure-view').src=path+'svg';$('figure-view').alt=catalog.figures[figure];
+    const [,title,caption]=catalog.figures[figure];
+    $('figure-view').src=path+'svg';$('figure-view').alt=title;
+    const number=Object.keys(catalog.figures).indexOf(figure)+1;
+    $('figure-caption').replaceChildren(node('strong','Figure '+number+'. '+title),caption);
+  }
+  function legend(mode) {
+    const foot=$('plot-foot');
+    if(page==='interactions'){
+      foot.replaceChildren(node('strong','Top-1 contact recovery. '),
+        'Bars average the fraction of experimental glue contacts recovered per complex, matching chain, residue and interaction type. '
+        + 'ProLIF uses implicit hydrogens. Each n excludes unmapped contacts, chemistry exceptions and complexes without that contact type.');
+      return;
+    }
+    const [id,label,,description]=rates.find(c=>c[0]===metric.value);
+    const rule=id==='jointPb'?columns.find(c=>c[0]==='joint')[3]+' and a PoseBusters pass':description||label;
+    const best=mode==='best25';
+    const criteria=page==='sampling'||best?'One of 25 poses must meet all conditions for a Best-of-25 hit.':'All conditions apply to the first-ranked pose.';
+    const guide={
+      splits:'Bars show passes divided by scored complexes for each method and group. Legend counts include all selected complexes.',
+      difficulty:'Rows are methods. Columns are complexes, ordered by the fraction of scored methods that pass, lowest first. Unavailable results are excluded.',
+      sampling:'Counts show Top-1 hits → Best-of-25 hits / complexes scored in both modes. Expand a method to see additional hits.'
+    };
+    const title=page==='sampling'?'Sampling gain':(best?'Best-of-25':'Top-1')+(page==='splits'?' by group':' difficulty');
+    foot.replaceChildren(node('strong',title+'. '),guide[page]+' '+rule+'. '+criteria);
   }
   function explore(filters){
     const [,tab,figure]=location.hash.split('/');
@@ -204,10 +227,7 @@ const passes = (v,k) => {
     if(page==='interactions')interactions(filters);
     $('plot-export').disabled=exportRows.length<2;
     if(exportRows.length<2)plot.replaceChildren(node('p','No eligible results'));
-    const c=rates.find(c=>c[0]===metric.value);
-    $('plot-foot').textContent=(page==='sampling'?'Expand a method to view recovered complexes. ':'')+
-      (c[0]==='jointPb'?columns.find(x=>x[0]==='joint')[3]+' and PB-valid on the same pose':c[3]||c[1]);
-    if(page==='interactions') $('plot-foot').textContent='Mean fraction of observed residue–type pairs recovered per complex. Implicit H. Excludes reference chemistry exceptions, unmapped contacts and empty denominators.';
+    legend(filters.mode);
   }
   $('which-chain').onchange=split.onchange=metric.onchange=()=>render();
   $('plot-export').onclick=()=>saveCSV(exportRows,'MGBench-'+page+'-'+(page==='splits'?split.value+'-':'')+(page==='interactions'?$('which-chain').value:metric.value));

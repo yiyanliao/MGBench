@@ -18,12 +18,9 @@ const columns = [
   ['pb', 'PB-valid', 'rate', 'PoseBusters chemistry and physical checks'],
   ['jointPb', 'Joint pass + PB-valid', 'rate', 'All four conditions on the same prediction'],
 ];
-const chartMetrics = [
-  ['dockq23', 'DockQ > 0.23'], ['ligand', 'Ligand pass'], ['jointPb', 'Joint + PB-valid'],
-];
 let data;
 let sortedBy = 'jointPb';
-let descending = true;
+let bestFirst = true;
 let visible = [];
 let loadFailed = false;
 
@@ -157,36 +154,98 @@ function methodLabel(row, className) {
   return label;
 }
 
-function renderCharts(rows) {
+function changeSort(key, best = true) {
+  sortedBy = key;
+  bestFirst = best;
+  render();
+}
+
+function rankMethods(rows, mode) {
+  const displayed = modeColumns(mode);
+  const metric = $('sort-metric'), order = $('sort-order');
+  if (metric.dataset.mode !== mode) {
+    metric.replaceChildren(...displayed.map(([key, label]) => new Option(label, key)));
+    metric.dataset.mode = mode;
+  }
+  if (!displayed.some(([key]) => key === sortedBy)) {
+    sortedBy = 'jointPb';
+    bestFirst = true;
+  }
+  const lowerWins = displayed.find(([key]) => key === sortedBy)[2] === 'distance';
+  metric.value = sortedBy;
+  order.value = bestFirst ? 'best' : 'worst';
+  metric.disabled = order.disabled = false;
+  const compare = (a, b) => a.name.localeCompare(b.name);
+  const byScore = (a, b) => (lowerWins ? 1 : -1) * (a.metrics[sortedBy] - b.metrics[sortedBy]);
+  // Reversing the view preserves the best rank and alphabetical order within ties.
+  rows.sort((a, b) => byScore(a, b) || compare(a, b));
+  rows.forEach((row, i) => {
+    row.rank = i && byScore(row, rows[i - 1]) === 0 ? rows[i - 1].rank : i + 1;
+  });
+  if (!bestFirst) rows.sort((a, b) => b.rank - a.rank || compare(a, b));
+  return { displayed, descending: bestFirst !== lowerWins };
+}
+
+function renderCharts(rows, mode, descending) {
   const chart = $('comparison');
   chart.hidden = !rows.length;
   chart.replaceChildren();
   if (!rows.length) return;
 
-  chart.append(node('div'));
-  for (const [, label] of chartMetrics) {
-    const heading = node('div', label, 'plot-heading');
+  const keys = ['dockq23', 'ligand'];
+  keys.push(keys.includes(sortedBy) ? 'jointPb' : sortedBy);
+  const metrics = keys.map(key => {
+    const [, label, kind] = columns.find(c => c[0] === key);
+    const max = kind === 'distance' ? Math.max(1, Math.ceil(Math.max(...rows.map(r => r.metrics[key])))) : 1;
+    return { key, label, kind, max };
+  });
+  chart.append(node('div', 'Rank · Method', 'plot-heading'));
+  for (const { key, label, kind, max } of metrics) {
+    const active = key === sortedBy;
+    const heading = node('div', undefined, 'plot-heading');
+    const button = node('button', label + (active ? (descending ? ' ↓' : ' ↑') : ''), active ? 'sort active' : 'sort');
+    button.type = 'button';
+    button.dataset.metric = key;
+    button.onclick = () => {
+      changeSort(key, !active || !bestFirst);
+      chart.querySelector('.sort.active').focus({preventScroll:true});
+    };
     const scale = node('div', undefined, 'plot-scale');
     scale.setAttribute('aria-hidden', 'true');
-    scale.append(node('span', '0'), node('span', '100%'));
-    heading.append(scale);
+    scale.append(node('span', '0'), node('span', kind === 'rate' ? '100%' : String(max)));
+    heading.append(button, scale);
     chart.append(heading);
   }
   for (const row of rows) {
-    chart.append(methodLabel(row, 'plot-name'));
-    for (const [key, label] of chartMetrics) {
+    const name = node('div', undefined, 'plot-method');
+    name.append(node('span', row.rank), methodLabel(row, 'plot-name'));
+    chart.append(name);
+    for (const { key, label, kind, max } of metrics) {
       const value = row.metrics[key];
-      const track = node('div', undefined, key === 'jointPb' ? 'plot-track plot-joint' : 'plot-track');
-      const tip = `${row.name} · ${label}: ${display(value, 'rate')} (n=${row.n})`;
-      track.title = tip;
-      track.setAttribute('role', 'img');
-      track.setAttribute('aria-label', tip);
+      const cell = node('div', undefined, key === sortedBy ? 'plot-value active' : 'plot-value');
+      const track = node('div', undefined, 'plot-track');
+      const tip = `${row.name} · ${label}: ${display(value, kind)} (n=${row.n})`;
+      cell.title = tip;
+      cell.setAttribute('role', 'img');
+      cell.setAttribute('aria-label', tip);
       const bar = node('span', undefined, 'plot-bar');
-      bar.style.width = `${value * 100}%`;
+      bar.style.width = `${value / max * 100}%`;
       track.append(bar);
-      chart.append(track);
+      cell.append(track, node('span', display(value, kind)));
+      chart.append(cell);
     }
   }
+  const caption = node('figcaption', undefined, 'figure-legend');
+  caption.append(node('strong', mode === 'top1' ? 'Top-1. ' : 'Best-of-25. '),
+    mode === 'top1' ? 'Each method contributes its first-ranked pose per scored complex. ' :
+      'A complex passes if any one of 25 poses meets all conditions for that column. ',
+    'Ligand pass requires lDDT-PLI > 0.80 and ligand RMSD < 2 Å. ');
+  if (keys.includes('jointPb') || sortedBy === 'joint') {
+    caption.append('Joint pass also requires DockQ > 0.23 on the same pose. ');
+  }
+  if (keys.includes('jointPb') || sortedBy === 'pb') caption.append('PB-valid means the pose passes PoseBusters. ');
+  caption.append(node('span', 'Gold marks the ranking metric. ' + (sortedBy === 'rmsd' ? 'Lower is better.' : 'Higher is better.'), 'rank-key'));
+  chart.append(caption);
 }
 
 function render() {
@@ -194,18 +253,7 @@ function render() {
   window.mgBoardFilters?.(filters);
   window.mgPanels?.(filters);
   const { rows, covered } = selectResults(data, filters);
-  const displayed = modeColumns(filters.mode);
-  if (!displayed.some(([key]) => key === sortedBy)) {
-    sortedBy = 'jointPb';
-    descending = true;
-  }
-  rows.sort((a, b) => {
-    const x = a.metrics[sortedBy], y = b.metrics[sortedBy];
-    return (descending ? y - x : x - y) || a.name.localeCompare(b.name);
-  });
-  rows.forEach((row, i) => {
-    row.rank = i && row.metrics[sortedBy] === rows[i - 1].metrics[sortedBy] ? rows[i - 1].rank : i + 1;
-  });
+  const { displayed, descending } = rankMethods(rows, filters.mode);
   visible = rows;
   const inverted = filters.releaseFrom && filters.releaseTo && filters.releaseFrom > filters.releaseTo;
   const count = (n, singular, plural) => `${n} ${n === 1 ? singular : plural}`;
@@ -214,7 +262,7 @@ function render() {
   const summary = `${count(covered, 'complex', 'complexes')} · ${count(rows.length, 'method', 'methods')}${warning}`;
   $('status').textContent = inverted ? 'Start date is after end date' : loadFailed ? `${summary} · Refresh failed` : summary;
   $('download').disabled = !rows.length;
-  renderCharts(rows);
+  renderCharts(rows, filters.mode, descending);
 
   const head = $('table-head'), body = $('table-body');
   const leading = ['Rank', 'Method', 'n', 'PDB cutoff'].map(label => node('th', label));
@@ -230,9 +278,7 @@ function render() {
     const button = node('button', label + (active ? (descending ? ' ↓' : ' ↑') : ''), 'sort');
     if (description) button.title = description;
     button.addEventListener('click', () => {
-      descending = active ? !descending : kind !== 'distance';
-      sortedBy = key;
-      render();
+      changeSort(key, !active || !bestFirst);
       head.querySelector('[aria-sort] button')?.focus();
     });
     th.append(button);
@@ -285,9 +331,11 @@ function update(next) {
 }
 
 const form = $('filters');
+$('sort-metric').onchange = event => changeSort(event.target.value);
+$('sort-order').onchange = event => changeSort(sortedBy, event.target.value === 'best');
 form.addEventListener('submit', event => event.preventDefault());
 form.addEventListener('input', () => { if (data) render(); });
-form.addEventListener('reset', () => { if (data) setTimeout(render, 0); });
+form.addEventListener('reset', () => { if (data) setTimeout(() => changeSort('jointPb'), 0); });
 $('download').addEventListener('click', () => {
   const { mode, postCutoff } = Object.fromEntries(new FormData(form));
   const displayed = modeColumns(mode);
