@@ -13,6 +13,7 @@ const passes = (v,k) => {
   const short = {'domain-domain':'DD','domain-motif':'DM','heterodimerization-degrader':'Degrader',
     'heterodimerization-nondegrader':'Nondegrader','homodimerization':'Homodimer',H:'High',L:'Low'};
   const split=$('split'), metric=$('plot-metric'), plot=$('plot-body'), key=$('plot-key');
+  const sort=$('plot-sort'), order=$('plot-order');
   const palette=['#347975','#cc793b','#80709b'];
   const rates=modeColumns('best25').filter(c=>c[2]==='rate').reverse();
   metric.replaceChildren(...rates.map(([id,name])=>new Option(name,id)));
@@ -21,10 +22,40 @@ const passes = (v,k) => {
   const pdb=s=>s.split('_')[0];
   const href=(id,m,criterion)=>'#structure/'+id+'/'+m+'/both'+(criterion?'/A/auto/'+criterion:'');
   let exportRows, filtered, archive, page;
-  function swatch(name,color) {
-    const label=node('span'), dot=node('i');
+  function rankPlot(rows,options) {
+    const scope=page==='splits'?split.value:page;
+    const previous=sort.dataset.scope===scope?sort.value:null;
+    sort.dataset.scope=scope;
+    sort.replaceChildren(...options.map(([id,title])=>new Option(title,id)),new Option('Method order','original'));
+    if([...sort.options].some(o=>o.value===previous))sort.value=previous;
+    else order.value='desc';
+    order.disabled=sort.value==='original';
+    if(order.disabled)return rows;
+    const score=options.find(([id])=>id===sort.value)[2];
+    const scores=new Map(rows.map(m=>[m.id,score(m)]));
+    return [...rows].sort((a,b)=>{
+      const x=scores.get(a.id),y=scores.get(b.id);
+      if(!Number.isFinite(x)||!Number.isFinite(y))return Number.isFinite(y)-Number.isFinite(x);
+      return (order.value==='desc'?y-x:x-y)||a.name.localeCompare(b.name);
+    });
+  }
+  function swatch(name,color,id) {
+    const label=node(id?'button':'span'), dot=node('i');
     dot.style.background=color;
     label.append(dot,name);
+    if(id){
+      const active=sort.value===id;
+      label.type='button';
+      label.setAttribute('aria-pressed',String(active));
+      label.title='Sort by '+name;
+      if(active)label.append(order.value==='desc'?' ↓':' ↑');
+      label.onclick=()=>{
+        order.value=active&&order.value==='desc'?'asc':'desc';
+        sort.value=id;
+        render();
+        key.querySelector('[aria-pressed=true]')?.focus({preventScroll:true});
+      };
+    }
     key.append(label);
   }
   function groups(filters,selected,mode) {
@@ -33,23 +64,29 @@ const passes = (v,k) => {
     const sets=labels.map(g=>selected.filter(r=>r[field]===g));
     const ids=new Map(selected.map(r=>[r.sample_id,labels.indexOf(r[field])]));
     const counts=new Map();
-    selectResults(data,{...filters,mode},(m,s,v)=>{
+    const {rows}=selectResults(data,{...filters,mode},(m,s,v)=>{
       if(!catalog.cohort.includes(m))return;
       if(!counts.has(m))counts.set(m,sets.map(()=>[0,0]));
       const bin=counts.get(m)[ids.get(s)];
       bin[0]+=+v[metric.value]; bin[1]++;
     });
     $('plot-note').textContent='Original method cohort · trained by 2021-09-30';
-    labels.forEach((g,i)=>swatch((short[g]||g)+' · '+sets[i].length,palette[i]));
+    const options=labels.map((g,i)=>[g,short[g]||g,m=>{
+      const [passed,scored]=counts.get(m.id)[i];
+      return passed/scored;
+    }]);
+    if(labels.length!==1)options.push(['overall','Overall',m=>m.metrics[metric.value]]);
+    const ranked=rankPlot(rows.filter(m=>counts.has(m.id)),options);
+    labels.forEach((g,i)=>swatch((short[g]||g)+' · '+sets[i].length,palette[i],g));
     exportRows=[['method','mode','metric',field,'passed','scored','rate']];
     const grid=node('div',undefined,'bars');
     grid.style.setProperty('--n',Math.max(1,labels.length));
-    for(const m of data.methods){
-      if(!counts.has(m.id))continue;
+    for(const m of ranked){
       const row=node('div',undefined,'bar-line');
       row.append(node('strong',m.name));
       counts.get(m.id).forEach(([n,d],i)=>{
         const cell=node('div',undefined,'bar-cell'), track=node('div'), fill=node('i');
+        cell.classList.toggle('sorted',sort.value===labels[i]);
         cell.title=(short[labels[i]]||labels[i])+' · '+n+' / '+d;
         cell.setAttribute('aria-label',cell.title);
         fill.style.background=palette[i]; fill.style.width=(d?n/d*100:0)+'%';
@@ -92,8 +129,10 @@ const passes = (v,k) => {
       label.append(node('small',c.k+'/'+c.n));grid.append(label);
     }
     exportRows=[['method','mode','metric','pdb','passed','methods_passing','methods_scored']];
-    for (const m of rows) {
-      grid.append(node('strong',m.name));
+    for (const m of rankPlot(rows,[['rate','Pass rate',m=>m.metrics[metric.value]]])) {
+      const name=node('strong',m.name);
+      name.append(node('small',fmt(m.metrics[metric.value],1)));
+      grid.append(name);
       for(const c of cols) {
         const pass=entries.get(m.id).get(c.id);
         const button=pass==null?node('span'):a('',href(c.id,m.id,filters.mode==='best25'&&pass?metric.value:null));
@@ -110,10 +149,10 @@ const passes = (v,k) => {
   }
   function sampling(filters){
     const {entries,rows}=collect(filters,'top1'), best=collect(filters,'best25').entries;
-    swatch('Top-1',palette[0]);swatch('Recovered in ranks 2–25',palette[1]);swatch('No pass','var(--line)');
     $('plot-note').textContent='Paired complexes · ranked methods'+(rows.some(m=>m.overlap)?' · ⚠ possible training overlap':'');
     exportRows=[['method','metric','pdb','top1','best25','recovered']];
     const list=node('div',undefined,'sampling');
+    const summaries=[];
     for(const m of rows){
       const paired=[...entries.get(m.id)].filter(([s])=>best.get(m.id)?.has(s));
       if(!paired.length)continue;
@@ -121,6 +160,20 @@ const passes = (v,k) => {
       for(const [s,v] of paired){
         const found=best.get(m.id).get(s);
         if(!v&&found)recovered.push(s);
+      }
+      summaries.push({...m,n,k,recovered,paired});
+    }
+    const ranked=rankPlot(summaries,[
+      ['best25','Best-of-25 rate',m=>(m.k+m.recovered.length)/m.n],
+      ['top1','Top-1 rate',m=>m.k/m.n],
+      ['gain','Gain (pp)',m=>m.recovered.length/m.n],
+      ['count','Extra hits (+n)',m=>m.recovered.length]
+    ]);
+    swatch('Top-1',palette[0],'top1');swatch('Recovered in ranks 2–25',palette[1],'gain');swatch('No pass','var(--line)');
+    for(const m of ranked){
+      const {k,n,recovered,paired}=m;
+      for(const [s,v] of paired){
+        const found=best.get(m.id).get(s);
         exportRows.push([m.id,metric.value,s,v,found,!v&&found]);
       }
       const detail=node('details'), row=node('summary'), track=node('span',undefined,'stack');
@@ -138,31 +191,39 @@ const passes = (v,k) => {
   }
   function interactions(filters){
     const which=$('which-chain').value, titles=['All types','Hydrophobic','Hydrogen bonds'];
-    titles.forEach((s,i)=>swatch(s,palette[i]));
     const sample=a('8VOJ · Fig. 5B example ↗','#structure/8VOJ/exp/exp/A/auto/1/map');
     $('plot-note').textContent='Top-1 · mean recovery';
     if(selectCases(data,filters).some(r=>pdb(r.sample_id)==='8VOJ'))$('plot-note').append(' · ',sample);
     exportRows=[['method','sample_id','chains','contact_type','recovered','observed','recovery','exclusion']];
     if(!catalog.recovery){plot.textContent='Preparing fingerprints…';return;}
     const groups=new Map();
+    const records=new Map();
     const {rows}=selectResults(data,{...filters,mode:'top1'},(m,s)=>{
       const tally=catalog.recovery[pdb(s)][m];
       const selected=which==='AB'?tally:[tally[which==='A'?0:1]];
       const reason=typeof tally==='string'?tally:selected.includes(null)?'unmapped or incomplete contacting residue':'';
       if(!groups.has(m))groups.set(m,titles.map(()=>[]));
+      if(!records.has(m))records.set(m,[]);
       titles.forEach((type,i)=>{
         const sum=j=>selected.reduce((total,t)=>total+t[2*i+j],0);
         const k=reason?'':sum(0),n=reason?'':sum(1);
         if(n)groups.get(m)[i].push(k/n);
-        exportRows.push([m,s,which,type,k,n,n?k/n:'',reason||(!n?'no observed contacts of this type':'')]);
+        records.get(m).push([m,s,which,type,k,n,n?k/n:'',reason||(!n?'no observed contacts of this type':'')]);
       });
     });
     if(rows.some(m=>m.overlap)) $('plot-note').append(' · ⚠ possible training overlap');
     const grid=node('div',undefined,'bars');grid.style.setProperty('--n',3);
-    for(const m of rows){
+    const ranked=rankPlot(rows,titles.map((title,i)=>[title,title,m=>{
+      const values=groups.get(m.id)[i];
+      return values.reduce((a,b)=>a+b,0)/values.length;
+    }]));
+    titles.forEach((s,i)=>swatch(s,palette[i],s));
+    for(const m of ranked){
+      exportRows.push(...records.get(m.id));
       const row=node('div',undefined,'bar-line');row.append(node('strong',m.name+(m.overlap?' ⚠':'')));
       groups.get(m.id).forEach((values,i)=>{
         const cell=node('div',undefined,'bar-cell'),track=node('div'),fill=node('i');
+        cell.classList.toggle('sorted',sort.value===titles[i]);
         const n=values.length,total=values.reduce((a,b)=>a+b,0);
         cell.title=titles[i]+' · '+n+' complexes';
         fill.style.background=palette[i];fill.style.width=(n?total/n*100:0)+'%';
@@ -229,7 +290,9 @@ const passes = (v,k) => {
     if(exportRows.length<2)plot.replaceChildren(node('p','No eligible results'));
     legend(filters.mode);
   }
-  $('which-chain').onchange=split.onchange=metric.onchange=()=>render();
+  $('which-chain').onchange=split.onchange=metric.onchange=order.onchange=()=>render();
+  sort.onchange=()=>{order.value='desc';render();};
+  form.addEventListener('reset',()=>{delete sort.dataset.scope;});
   $('plot-export').onclick=()=>saveCSV(exportRows,'MGBench-'+page+'-'+(page==='splits'?split.value+'-':'')+(page==='interactions'?$('which-chain').value:metric.value));
   function metadataTable(rows){
     const fields=Object.keys(catalog.metadata[0]);

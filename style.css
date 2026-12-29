@@ -607,6 +607,16 @@ thead th:nth-child(2), .method {
 #explore figcaption {margin-top:12px;border-top:1px solid var(--line);padding:12px 0;max-width:100ch}
 #figure-caption strong {display:block;font-size:1rem;margin-bottom:3px}
 #plot-key i {display:inline-block;width:12px;height:12px;margin-right:7px;border-radius:2px;vertical-align:-1px}
+#live-plot .plot-tools {margin-bottom:6px}
+#plot-note {margin-bottom:10px}
+#plot-key button {padding:5px 0;border:none;background:none;font-weight:550}
+#plot-key button:hover {text-decoration:underline;text-underline-offset:3px}
+#plot-key button[aria-pressed=true] {color:var(--accent);font-weight:700}
+#live-plot .tools {font-size:.88rem;gap:6px}
+#live-plot select {min-width:0;max-width:45vw;cursor:pointer}
+#live-plot select:disabled {opacity:.55;cursor:default}
+#live-plot .bar-cell.sorted span {font-weight:700;color:var(--accent)}
+.matrix strong small {float:right;margin-left:4px;font-variant-numeric:tabular-nums;color:var(--muted)}
 #plot-body {overflow:auto;max-height:77dvh}
 .bar-line,.sampling summary {display:grid;align-items:center;gap:10px 28px;padding:12px 10px;border-top:1px solid var(--line);font-variant-numeric:tabular-nums}
 .bar-line {grid-template-columns:13em repeat(var(--n),minmax(0,1fr))}
